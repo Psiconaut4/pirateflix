@@ -43,7 +43,7 @@ services:
   # qBittorrent usado SÓ como motor de busca (o download/streaming é do streamer).
   # Os plugins de busca são instalados por você, pela WebUI, e ficam no volume /config.
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:latest
+    image: lscr.io/linuxserver/qbittorrent:5.3.1
     restart: unless-stopped
     environment:
       PUID: "1000"
@@ -63,7 +63,7 @@ services:
   # pela rede interna (http://prowlarr:9696). Chave de API fixa, vinda do ambiente (nunca no repositório).
   # WebUI publicada só em 127.0.0.1 (túnel SSH); não atribua domínio no Coolify.
   prowlarr:
-    image: lscr.io/linuxserver/prowlarr:latest # fixar uma versão antes de produção
+    image: lscr.io/linuxserver/prowlarr:version-3.1.0.5799
     restart: unless-stopped
     environment:
       PUID: "1000"

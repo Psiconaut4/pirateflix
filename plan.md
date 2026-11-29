@@ -827,3 +827,8 @@ O admin abriu `http://<IP do PC>:5173` (Vite em modo `dev:stack`, stack real) nu
 
 **O que isso confirma (num episódio, uma TV):** D-pad e teclado na tela no login, sessão, catálogo, busca de fonte pelo Prowlarr direto e reprodução do arquivo servido pelo streamer com URL assinada.
 **Efeito sobre as pendências:** o remux/HLS deixa de ser urgente para esta TV, mas **não está descartado**: foi um episódio, não se sabe o contêiner/áudio dele (se MKV, AC3, DTS) e outras releases podem não tocar. Continuam sem teste na TV: cookie/`localStorage` entre reinícios, Voltar e Play/Pause do controle, legendas, Anterior/Próximo, filme, desempenho em uso longo, tela cheia e celular.
+
+### 12.8 Preparação do deploy (29/11/2026)
+- Repositório git criado e enviado ao GitHub (`Psiconaut4/pirateflix`, **público por decisão do admin**; varredura de segredos feita: nenhum valor do `.env`, e-mail corporativo, nome da empresa ou IP da rede nos arquivos versionados).
+- Imagens fixadas: qBittorrent `5.3.1` e Prowlarr `version-3.1.0.5799` (as versões em uso nos testes). `postgres:17-alpine`, `nginx:alpine`, `node:22-alpine` e `golang:1.27-alpine` seguem por versão maior/rolante.
+- Guia `DEPLOY.md` na raiz: pré-requisitos, recurso Docker Compose no Coolify (domínio só no `web`), tabela de variáveis, importação dos volumes, conferências e limites. Não verificado: tudo que depende da VPS e do Coolify (interface, HTTPS, porta P2P pública, `TRUSTED_PROXY_HOPS`, RAM, DNS dos indexadores).
