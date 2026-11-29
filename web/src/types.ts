@@ -181,6 +181,7 @@ export interface PlayStatus {
   notice: string | null
   // Presentes quando status = "ready":
   stream_url?: string
+  compat?: boolean
   expires_at?: string | number
   version_id?: string
   position_sec?: number

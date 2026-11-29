@@ -121,6 +121,9 @@ type server struct {
 
 	// subSem limita extrações de legendas embutidas simultâneas (cada uma baixa o arquivo todo).
 	subSem chan struct{}
+
+	// compatSem limita conversões de áudio simultâneas (ffmpeg, modo compat).
+	compatSem chan struct{}
 }
 
 var hexHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -161,7 +164,7 @@ func main() {
 		os.Exit(1)
 	}
 	s := &server{cfg: cfg, cl: cl, sessions: map[string]*session{}, log: log, verifyToken: hex.EncodeToString(tok),
-		subSem: make(chan struct{}, 2)}
+		subSem: make(chan struct{}, 2), compatSem: make(chan struct{}, envInt("COMPAT_MAX", 3))}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
@@ -443,6 +446,11 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "arquivo reprovado na verificação: "+strings.Join(rep.Reasons, "; "), http.StatusForbidden)
 			return
 		}
+	}
+
+	if r.URL.Query().Get("compat") == "1" && r.Header.Get(verifyHeader) == "" {
+		s.serveCompat(w, r, sess, idx) // áudio convertido para AAC (compat.go)
+		return
 	}
 
 	sess.active.Add(1)

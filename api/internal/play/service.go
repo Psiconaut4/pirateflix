@@ -351,6 +351,8 @@ type readyState struct {
 	audioLabel  string
 	defaultSub  string
 	tracks      []SubOption
+	compat      bool // áudio precisa ser convertido pelo streamer (AC3/DTS ou outra faixa)
+	audioIdx    int  // índice da faixa de áudio no arquivo (usado no modo compat)
 }
 
 type job struct {
@@ -700,6 +702,13 @@ func (s *Service) attempt(ctx context.Context, j *job, d *catalog.Detail, ref Me
 	opts := BuildSubOptions(subFiles, emb)
 
 	rs := &readyState{ih: ih, file: idx, versionID: s.SourceID(c.InfoHash), audioLabel: audioLabel(audio), tracks: opts}
+	if aIdx, aLang, compat := pickAudio(rep, j.prefs.AudioLang); compat {
+		rs.compat, rs.audioIdx = true, aIdx
+		if aLang != "" {
+			rs.audioLabel = LangLabel(aLang)
+		}
+		s.Log.Info("áudio incompatível com o navegador: modo compat", "faixa", aIdx)
+	}
 	var picked *SubOption
 	if j.prefs.AutoSubtitle {
 		picked, _ = AutoPickSubtitle(audio, opts, CanonLang(j.prefs.SubtitleLang))
@@ -868,7 +877,8 @@ type ReadyView struct {
 	PositionSec       int                 `json:"position_sec"`
 	DurationSec       int                 `json:"duration_sec"`
 	AudioLabel        string              `json:"audio_label"`
-	SubtitleTracks    []SubtitleTrackView `json:"subtitle_tracks"`
+	Compat            bool                `json:"compat"` // o player busca por tempo (&start=) em vez de Range
+	SubtitleTracks   []SubtitleTrackView `json:"subtitle_tracks"`
 	DefaultSubtitleID *string             `json:"default_subtitle_id"`
 }
 
@@ -914,7 +924,10 @@ func (s *Service) Status(ctx context.Context, id string, profileID int64) (*Stat
 	rv := &ReadyView{
 		StreamURL: streamurl.Stream(s.Secret, rd.ih, rd.file, exp), ExpiresAt: exp.UTC().Format(time.RFC3339),
 		ExpiresAtUnix: exp.Unix(), VersionID: rd.versionID, PositionSec: rd.positionSec, DurationSec: rd.durationSec,
-		AudioLabel: rd.audioLabel, SubtitleTracks: make([]SubtitleTrackView, 0, len(rd.tracks)),
+		AudioLabel: rd.audioLabel, Compat: rd.compat, SubtitleTracks: make([]SubtitleTrackView, 0, len(rd.tracks)),
+	}
+	if rd.compat {
+		rv.StreamURL = compatQuery(rv.StreamURL, rd.audioIdx)
 	}
 	if rd.defaultSub != "" {
 		d := rd.defaultSub

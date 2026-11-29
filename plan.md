@@ -860,3 +860,13 @@ O admin abriu `http://<IP do PC>:5173` (Vite em modo `dev:stack`, stack real) nu
 - Estranho **não investigado**: o `/api/status` do streamer mostrou entre 2 e 5 torrents ativos durante as fases, sem bater com o número de streams (4). Pode ser sobra de tentativas com fallback e de sessões anteriores; confirmar.
 
 **Limites deste teste:** 1 execução, 4 streams, arquivos pequenos (143 a 584 MB; filmes reais costumam ter 2 a 10 GB), ritmo de 1,5 MB/s, ~10 min, nenhuma medição de banda da VPS nem de latência de seek. **Próximos passos sugeridos:** cota de disco por sessão e `IDLE_TTL_SEC` menor; ajustar o limite do container olhando a memória anônima (não o cache); repetir com arquivos grandes e mais streams; medir a banda de saída da VPS.
+
+### 12.11 Áudio sem som (AC3/DTS) e modo compat (29/11/2026)
+**Relato:** títulos (ex.: The Big Bang Theory) tocam sem áudio, principalmente no celular; e o aviso "Não achamos versão dublada…" não saía da tela. **Causa provável (não confirmada com o `ffprobe` do arquivo real):** releases com áudio AC3/E-AC3/DTS, que o `<video>` não decodifica; o streamer só entregava o arquivo por Range.
+
+**Feito:**
+- Aviso de idioma some após 8 s (`PlayerView.vue`).
+- **Modo compat:** a api (`play/compat.go`, `pickAudio`) escolhe a faixa de áudio do idioma preferido e liga o modo quando o codec não é aac/mp3/opus/vorbis/flac **ou** a faixa não é a primeira do arquivo (o navegador não troca de faixa). A URL ganha `&compat=1&audio=K` (fora da assinatura) e a resposta, `compat: true`. O streamer (`compat.go`) roda `ffmpeg -c:v copy -c:a aac -ac 2` e devolve MP4 fragmentado, sem Range; até `COMPAT_MAX` (padrão 3) conversões simultâneas, 503 acima disso. O player busca por tempo com `&start=` (ffmpeg cai no keyframe anterior) e desloca os cues das legendas por `baseOffset`.
+- Testes de unidade (api e streamer) e conversão conferida com ffmpeg local (AC3 5.1 → H.264 copiado + AAC estéreo).
+
+**Não verificado:** reprodução real no Chrome Android/celular, busca (seek) e legenda em compat, uso de CPU/RAM na VPS. **Limites conhecidos:** iOS/Safari exige Range e provavelmente não toca o fluxo compat; HEVC não é tratado; a imagem pode começar alguns segundos antes do ponto buscado.

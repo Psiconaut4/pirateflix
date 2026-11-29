@@ -145,6 +145,48 @@ let saveTimer: ReturnType<typeof setInterval> | null = null
 let offsetTimer: ReturnType<typeof setTimeout> | null = null
 let prepToken = 0
 let curTrack: TextTrack | null = null
+// Modo compat (áudio convertido pelo streamer): o fluxo não tem Range nem duração; buscar um ponto
+// longe do que já chegou é pedir a URL de novo com &start=. baseOffset = tempo do filme em que o
+// elemento <video> começa (v.currentTime + baseOffset = posição real).
+let compatMode = false
+let baseOffset = 0
+let srcUrl = ''
+const cueOrig = new WeakMap<TextTrackCue, [number, number]>()
+
+function tpos(v: HTMLVideoElement): number {
+  return v.currentTime + baseOffset
+}
+
+/** Define a URL do vídeo; no modo compat, a posição inicial vai em &start= (senão, via pendingSeek). */
+function setStream(url: string, at: number): void {
+  srcUrl = url
+  if (compatMode) {
+    baseOffset = at > 0 ? Math.floor(at) : 0
+    pendingSeek = 0
+    streamUrl.value = baseOffset > 0 ? url + '&start=' + baseOffset : url
+  } else {
+    baseOffset = 0
+    pendingSeek = at
+    streamUrl.value = url
+  }
+  applyCueShift()
+}
+
+/** Os cues do WebVTT usam o tempo do filme; o elemento começa em baseOffset: desloca os cues. */
+function applyCueShift(): void {
+  const tr = curTrack
+  if (!tr || !tr.cues) return
+  for (let i = 0; i < tr.cues.length; i++) {
+    const c = tr.cues[i]
+    let o = cueOrig.get(c)
+    if (!o) {
+      o = [c.startTime, c.endTime]
+      cueOrig.set(c, o)
+    }
+    c.startTime = o[0] - baseOffset
+    c.endTime = o[1] - baseOffset
+  }
+}
 let unmounted = false
 
 function sleep(ms: number): Promise<void> {
@@ -159,6 +201,8 @@ function sleep(ms: number): Promise<void> {
 function resetVideo(): void {
   const v = videoEl.value
   streamUrl.value = ''
+  baseOffset = 0
+  compatMode = false
   if (v) {
     try {
       v.pause()
@@ -256,7 +300,7 @@ async function onReady(st: PlayStatus, token: number): Promise<void> {
   let at = resumeOverride !== null ? resumeOverride : st.position_sec || 0
   resumeOverride = null
   if (duration.value > 0 && at > duration.value - 5) at = 0
-  pendingSeek = at
+  compatMode = !!st.compat
   wantPlay = true
   recoverAttempts = 0
   lastSavedPos = -1
@@ -272,7 +316,7 @@ async function onReady(st: PlayStatus, token: number): Promise<void> {
   appliedOffset.value = subOffset.value
   if (token !== runToken) return
 
-  streamUrl.value = st.stream_url || ''
+  setStream(st.stream_url || '', at)
   phase.value = 'playing'
   controlsVisible.value = true
   showControls(true)
@@ -342,7 +386,7 @@ function tryPlay(): void {
 function onMeta(): void {
   const v = videoEl.value
   if (!v) return
-  if (isFinite(v.duration) && v.duration > 0) duration.value = v.duration
+  if (!compatMode && isFinite(v.duration) && v.duration > 0) duration.value = v.duration
   if (pendingSeek > 0) {
     try {
       const maxT = isFinite(v.duration) ? Math.max(0, v.duration - 2) : pendingSeek
@@ -359,14 +403,14 @@ function onMeta(): void {
 
 function onDuration(): void {
   const v = videoEl.value
-  if (v && isFinite(v.duration) && v.duration > 0) duration.value = v.duration
+  if (v && !compatMode && isFinite(v.duration) && v.duration > 0) duration.value = v.duration
 }
 
 function updateBuffered(v: HTMLVideoElement): void {
   const b = v.buffered
   let end = 0
   for (let i = 0; i < b.length; i++) {
-    if (b.start(i) <= v.currentTime + 0.5 && b.end(i) >= v.currentTime) end = b.end(i)
+    if (b.start(i) <= v.currentTime + 0.5 && b.end(i) >= v.currentTime) end = b.end(i) + baseOffset
   }
   bufferedEnd.value = end
 }
@@ -374,10 +418,10 @@ function updateBuffered(v: HTMLVideoElement): void {
 function onTime(): void {
   const v = videoEl.value
   if (!v) return
-  current.value = v.currentTime
+  current.value = tpos(v)
   updateBuffered(v)
   if (curTrack) refreshCue()
-  if (recoverAttempts > 0 && v.currentTime - lastRecoverAt > 30) recoverAttempts = 0
+  if (recoverAttempts > 0 && tpos(v) - lastRecoverAt > 30) recoverAttempts = 0
 }
 
 function onProgress(): void {
@@ -406,7 +450,7 @@ function onPlaying(): void {
 
 function onSeeked(): void {
   const v = videoEl.value
-  if (v && ended.value && v.currentTime < duration.value - 1) ended.value = false
+  if (v && ended.value && tpos(v) < duration.value - 1) ended.value = false
 }
 
 function onEnded(): void {
@@ -430,7 +474,7 @@ function onVolume(): void {
 function onVideoError(): void {
   if (!streamUrl.value || recovering || phase.value !== 'playing') return
   const v = videoEl.value
-  const at = v ? v.currentTime : current.value
+  const at = v ? tpos(v) : current.value
   recoverAttempts++
   if (recoverAttempts > 3) {
     fail('Não conseguimos continuar esta reprodução.')
@@ -454,8 +498,8 @@ async function recover(at: number): Promise<void> {
       if (st.subtitle_tracks) tracks.value = st.subtitle_tracks
       streamUrl.value = ''
       await nextTick()
-      pendingSeek = at
-      streamUrl.value = st.stream_url
+      compatMode = !!st.compat
+      setStream(st.stream_url, at)
     } else if (st.status === 'failed') {
       fail(st.message || 'Não conseguimos reproduzir esta versão.')
     } else {
@@ -480,8 +524,8 @@ async function recover(at: number): Promise<void> {
 function saveNow(keepalive: boolean, atEnd: boolean): void {
   const v = videoEl.value
   if (!v || phase.value !== 'playing') return
-  const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : duration.value
-  let pos = v.currentTime
+  const dur = !compatMode && isFinite(v.duration) && v.duration > 0 ? v.duration : duration.value
+  let pos = tpos(v)
   if (atEnd) pos = dur
   if (!(dur > 0) || !(pos >= 0)) return
   if (pos < 1 && !atEnd) return
@@ -519,11 +563,7 @@ function togglePlay(): void {
   if (!v) return
   if (v.paused || v.ended) {
     if (ended.value) {
-      try {
-        v.currentTime = 0
-      } catch {
-        // ignora
-      }
+      seekTo(0)
       ended.value = false
     }
     tryPlay()
@@ -547,10 +587,33 @@ function seekTo(sec: number): void {
   if (!v) return
   const max = duration.value > 0 ? duration.value : sec
   const t = Math.min(Math.max(0, sec), max)
-  try {
-    v.currentTime = t
-  } catch {
-    return
+  if (compatMode) {
+    const rel = t - baseOffset
+    let inside = false
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (rel >= v.buffered.start(i) && rel <= v.buffered.end(i) - 1) inside = true
+    }
+    if (!inside) {
+      // fora do que já chegou: recomeça o fluxo no novo ponto
+      wantPlay = !v.paused || wantPlay
+      waiting.value = true
+      ended.value = false
+      setStream(srcUrl, t)
+      current.value = t
+      scheduleHide()
+      return
+    }
+    try {
+      v.currentTime = rel
+    } catch {
+      return
+    }
+  } else {
+    try {
+      v.currentTime = t
+    } catch {
+      return
+    }
   }
   current.value = t
   if (t < max - 1) ended.value = false
@@ -560,7 +623,7 @@ function seekTo(sec: number): void {
 function seekBy(delta: number): void {
   const v = videoEl.value
   if (!v) return
-  seekTo(v.currentTime + delta)
+  seekTo(tpos(v) + delta)
   flash(delta > 0 ? '+' + delta + ' s' : '−' + Math.abs(delta) + ' s')
 }
 
@@ -767,6 +830,7 @@ function setupTrack(): void {
     curTrack = tr
     tr.addEventListener('cuechange', refreshCue)
   }
+  applyCueShift()
   refreshCue()
 }
 
