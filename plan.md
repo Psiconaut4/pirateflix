@@ -840,3 +840,23 @@ O admin abriu `http://<IP do PC>:5173` (Vite em modo `dev:stack`, stack real) nu
 - **Bug de produção achado e corrigido:** o `config.xml` importado do Prowlarr tinha `AllowedHosts=192.168.0.1`, então o Prowlarr devolvia 400 para a api e a busca falhava ("fora do ar"). Trocado para `*` no volume (documentado em `DEPLOY.md`). Depois: Mr. Robot S01E01 volta com 14 fontes.
 - **Verificado em produção (Chrome):** login, catálogo real (196 filmes nas fileiras), busca de um filme sorteado e reprodução (~35 s do clique até o vídeo andar, 1 amostra).
 - **Pendências:** trocar a senha do admin; UDP 42069 de fora; consumo de RAM do streamer e vários streams; limite de login atrás do proxy (`TRUSTED_PROXY_HOPS`); o qBittorrent no servidor devolve só links `.torrent` (sem magnet) do LimeTorrents, que a api descarta (o Prowlarr cobre); fazer backup do banco (`pg_dump`).
+
+### 12.10 Teste de RAM do streamer com vários streams, em produção (29/11/2026)
+**Cenário:** VPS de 8 GB de RAM e 2 vCPUs (compartilhada com outros projetos), streamer com limite de container de 768 MiB e `GOMEMLIMIT=512MiB`. Conteúdo de licença livre (4 versões do Sintel, de 143 a 584 MB, = 4 torrents distintos). Cada stream lido a ~1,5 MB/s com saltos de posição (seeks) a cada 40 a 60 s, pela api e pelo nginx reais (URL assinada). Fases acumulativas: 1 stream (2 min), 3 (2,5 min) e 4 (3 min). Um quinto (Big Buck Bunny, 1 fonte de baixa disponibilidade) **falhou** em iniciar, então o máximo testado foi **4 simultâneos**. Amostra a cada ~3 s com `docker stats` e `/api/status` do streamer.
+
+| Fase | RAM do container (média / pico) | Heap Go (pico) | Runtime Go (pico) | CPU (pico) |
+|---|---|---|---|---|
+| Antes (base) | 68 / 78 MiB | 19 MB | 38 MB | 28% |
+| 1 stream | 85 / 101 MiB | 29 MB | 46 MB | 96% (partida) |
+| 3 streams | 302 / 494 MiB | 28 MB | 50 MB | 36% |
+| 4 streams | 447 / 457 MiB | 13 MB | 50 MB | 32% |
+| 1 min após encerrar | 431 MiB | 5 MB | 50 MB | 2% |
+
+**Leitura:**
+- A **memória de processo (anon) ficou em ~15 MB** no cgroup e o heap do Go em ≤ 29 MB: a meta de RAM do streamer (< 150 MB, seção 6) foi atendida com folga neste cenário.
+- O número alto de `docker stats` (até **494 MiB de 768 MiB**) é **cache de página** dos arquivos gravados (`file` = 730 MB no cgroup contra `anon` = 15 MB). O kernel libera esse cache sob pressão; não houve OOM nem reinício (`OOMKilled=false`, 0 reinícios). Mas o uso fica **colado no limite do container** (~93%), o que mascara a medida real e pode causar lentidão de escrita.
+- Depois de encerrar os streams a memória **não cai na hora**: o torrent permanece até o `janitor` (ociosidade de 600 s) e o cache segue; o diretório de cache tinha **689 MB** para 4 a 5 torrents. **Não há cota de disco por sessão** (pendência da seção 8): com arquivos grandes e muitos streams o disco (68 GB livres) pode encher até a limpeza.
+- A **CPU chega a 96% na partida do primeiro stream** (verificação do arquivo e ffprobe) numa VPS de 2 vCPUs: várias partidas simultâneas podem saturar.
+- Estranho **não investigado**: o `/api/status` do streamer mostrou entre 2 e 5 torrents ativos durante as fases, sem bater com o número de streams (4). Pode ser sobra de tentativas com fallback e de sessões anteriores; confirmar.
+
+**Limites deste teste:** 1 execução, 4 streams, arquivos pequenos (143 a 584 MB; filmes reais costumam ter 2 a 10 GB), ritmo de 1,5 MB/s, ~10 min, nenhuma medição de banda da VPS nem de latência de seek. **Próximos passos sugeridos:** cota de disco por sessão e `IDLE_TTL_SEC` menor; ajustar o limite do container olhando a memória anônima (não o cache); repetir com arquivos grandes e mais streams; medir a banda de saída da VPS.
