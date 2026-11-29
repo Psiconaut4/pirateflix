@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 STREAM - Spike</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:16px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  input[type=text] { width:100%; box-sizing:border-box; padding:10px; font-size:16px; background:#222; color:#eee; border:1px solid #444; }
+  button, select { padding:10px 16px; font-size:16px; margin:8px 8px 8px 0; }
+  video { width:100%; max-height:70vh; background:#000; margin-top:8px; }
+  pre { background:#000; padding:10px; font-size:13px; overflow:auto; max-height:240px; white-space:pre-wrap; }
+  .box { margin-top:12px; }
+</style>
+</head>
+<body>
+<h1>P4 STREAM - Spike do streamer</h1>
+
+<label>Magnet (conteúdo livre; padrão: Sintel, Blender Foundation, CC-BY)</label>
+<input id="magnet" type="text" value="magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=udp%3A%2F%2Fexplodie.org%3A6969&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337&tr=udp%3A%2F%2Ftracker.leechers-paradise.org%3A6969&tr=udp%3A%2F%2Ftracker.coppersurfer.tk%3A6969&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&tr=wss%3A%2F%2Ftracker.btorrent.xyz">
+<div>
+  <button id="btnLoad">Carregar</button>
+  <select id="fileSel" disabled></select>
+  <select id="subSel" disabled><option value="">Sem legenda</option></select>
+  <button id="btnPlay" disabled>Reproduzir</button>
+  <button id="btnSeek" disabled>Seek p/ 50%</button>
+  <button id="btnDrop" disabled>Remover torrent</button>
+</div>
+
+<div id="subSync" style="margin:4px 0 8px">
+  Sincronia da legenda:
+  <button data-d="-500">-0,5 s</button>
+  <button data-d="-100">-0,1 s</button>
+  <b id="subOffset" style="display:inline-block;min-width:64px;text-align:center">0,0 s</b>
+  <button data-d="100">+0,1 s</button>
+  <button data-d="500">+0,5 s</button>
+  <button id="subReset">Zerar</button>
+  <small style="opacity:.7">(+ atrasa a legenda, - adianta)</small>
+</div>
+
+<video id="v" controls playsinline></video>
+
+<div class="box"><b>Medições</b>
+<pre id="metrics">-</pre></div>
+<div class="box"><b>Status do servidor</b> (atualiza a cada 2 s)
+<pre id="status">-</pre></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const v = $('v');
+let subs = [];
+let ih = null, t0 = 0, tSeek = 0, waitingFirst = false, waitingSeek = false;
+const m = {};
+
+function showMetrics() { $('metrics').textContent = JSON.stringify(m, null, 2); }
+
+$('btnLoad').onclick = async () => {
+  $('btnLoad').disabled = true;
+  m.metadados = 'carregando...'; showMetrics();
+  const t = performance.now();
+  try {
+    const r = await fetch('/api/add?magnet=' + encodeURIComponent($('magnet').value));
+    if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+    const j = await r.json();
+    ih = j.infohash;
+    const sel = $('fileSel'); sel.innerHTML = '';
+    j.files.forEach(f => {
+      const o = document.createElement('option');
+      o.value = f.index;
+      o.textContent = f.path + ' (' + (f.size / 1048576).toFixed(0) + ' MB)' + (f.video ? '' : ' [não vídeo]');
+      if (f.index === j.default_file) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.disabled = false;
+    subs = j.subtitles || [];
+    const ss = $('subSel'); ss.innerHTML = '<option value="">Sem legenda</option>';
+    subs.forEach(s => {
+      const o = document.createElement('option');
+      o.value = s.index; o.textContent = (s.lang || '?') + ' - ' + s.path.split('/').pop();
+      ss.appendChild(o);
+    });
+    ss.disabled = subs.length === 0;
+    ['btnPlay','btnSeek','btnDrop'].forEach(id => $(id).disabled = false);
+    m.metadados = { tempo_ms: Math.round(performance.now() - t), infohash: ih };
+  } catch (e) { m.metadados = 'ERRO: ' + e.message; }
+  $('btnLoad').disabled = false; showMetrics();
+};
+
+$('btnPlay').onclick = () => {
+  delete m.primeiro_frame_ms; delete m.seek_ms;
+  waitingFirst = true; t0 = performance.now();
+  v.src = '/stream/' + ih + '?file=' + $('fileSel').value;
+  applySub();
+  v.play().catch(e => { m.erro_play = e.message; showMetrics(); });
+};
+
+// Uma única <track>, trocada conforme a seleção (WebVTT servido por /subs/{ih}?file=N)
+function applySub() {
+  v.querySelectorAll('track').forEach(t => t.remove());
+  const idx = $('subSel').value;
+  if (idx === '') return;
+  const s = subs.find(x => String(x.index) === idx);
+  const t = document.createElement('track');
+  t.kind = 'subtitles'; t.label = s.lang || 'legenda'; t.srclang = s.lang || 'und';
+  t.src = '/subs/' + ih + '?file=' + idx + (subOffset ? '&offset_ms=' + subOffset : ''); t.default = true;
+  v.appendChild(t);
+}
+$('subSel').onchange = applySub;
+
+// Sincronia: o servidor desloca os tempos do WebVTT (offset_ms). Debounce para cliques rápidos.
+let subOffset = 0, subTimer = null;
+function setOffset(ms) {
+  subOffset = Math.max(-600000, Math.min(600000, ms));
+  const s = (subOffset / 1000).toFixed(1).replace('.', ',');
+  $('subOffset').textContent = (subOffset > 0 ? '+' : '') + s + ' s';
+  clearTimeout(subTimer);
+  subTimer = setTimeout(applySub, 250);
+}
+document.querySelectorAll('#subSync [data-d]').forEach(b => b.onclick = () => setOffset(subOffset + Number(b.dataset.d)));
+$('subReset').onclick = () => setOffset(0);
+
+$('btnSeek').onclick = () => {
+  if (!v.duration) return;
+  waitingSeek = true; tSeek = performance.now();
+  v.currentTime = v.duration / 2;
+  v.play().catch(() => {});
+};
+
+$('btnDrop').onclick = async () => {
+  const r = await fetch('/api/drop/' + ih, { method: 'POST' });
+  v.removeAttribute('src'); v.load();
+  m.drop = r.ok ? 'removido' : 'erro ' + r.status; showMetrics();
+};
+
+// 'playing' dispara quando a reprodução realmente começa após o buffer
+v.addEventListener('playing', () => {
+  if (waitingFirst) { waitingFirst = false; m.primeiro_frame_ms = Math.round(performance.now() - t0); }
+  if (waitingSeek) { waitingSeek = false; m.seek_ms = Math.round(performance.now() - tSeek); }
+  showMetrics();
+});
+v.addEventListener('error', () => {
+  m.erro_video = v.error ? ('código ' + v.error.code + ' ' + v.error.message) : 'desconhecido'; showMetrics();
+});
+
+setInterval(async () => {
+  try {
+    const r = await fetch('/api/status');
+    $('status').textContent = JSON.stringify(await r.json(), null, 2);
+  } catch (e) { $('status').textContent = 'sem resposta: ' + e.message; }
+}, 2000);
+</script>
+</body>
+</html>

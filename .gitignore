@@ -1,0 +1,9 @@
+.env
+*.exe
+*.log
+streamer/data/
+backup/
+streamer/streamer
+web/dist/
+web/node_modules/
+.claude/

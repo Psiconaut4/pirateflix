@@ -1,0 +1,193 @@
+# P4 STREAM - Docker Compose (Fase 2). Pensado para o Coolify (recurso "Docker Compose").
+#
+# Regra de exposição:
+#  - Só a porta P2P do streamer fica pública (TCP/UDP), como no plan.md (seção 3.1).
+#  - As portas HTTP do streamer e da WebUI do qBittorrent são publicadas SOMENTE em 127.0.0.1 da
+#    VPS: acessíveis por túnel SSH, nunca pela internet. Não atribua domínio a esses serviços no
+#    Coolify. O streamer não tem autenticação; a WebUI do qBittorrent dá controle do cliente.
+#  - Segredos vêm das variáveis de ambiente (no Coolify: aba "Environment Variables"). Nada aqui.
+#  - Pirateflix (Fase 3): o serviço "web" (nginx + frontend) é a ÚNICA porta de entrada HTTP do
+#    produto (127.0.0.1:WEB_PORT por padrão; o proxy do Coolify aponta o domínio para ele).
+#    "api" e "postgres" não publicam porta alguma: só a rede interna do compose os alcança.
+#  - Variáveis OBRIGATÓRIAS (o compose se recusa a subir sem elas): POSTGRES_PASSWORD, STREAM_SECRET,
+#    ADMIN_PASSWORD (e PROWLARR_API_KEY, que já era). Gere valores aleatórios por ambiente.
+
+name: p4stream
+
+services:
+  streamer:
+    build: ./streamer
+    restart: unless-stopped
+    environment:
+      # Chave HMAC das URLs assinadas de /stream e /subs: a MESMA da api. Sem ela o streamer não
+      # exigiria assinatura (modo dev); por isso é obrigatória aqui.
+      STREAM_SECRET: ${STREAM_SECRET:?defina STREAM_SECRET no .env ou no Coolify}
+      IDLE_TTL_SEC: ${IDLE_TTL_SEC:-600}
+      READAHEAD_MB: ${READAHEAD_MB:-16}
+      # Limites de memória: pontos de partida, a validar na VPS (o spike no Windows mediu
+      # 83 a 101 MB com 1 stream; ver plan.md, seção 8).
+      GOMEMLIMIT: ${STREAMER_GOMEMLIMIT:-512MiB}
+    mem_limit: ${STREAMER_MEM_LIMIT:-768m}
+    ports:
+      - "42069:42069/tcp" # BitTorrent (peers)
+      - "42069:42069/udp" # BitTorrent (uTP) e DHT
+      - "127.0.0.1:${STREAMER_HTTP_PORT:-18080}:8080" # HTTP só por túnel SSH
+    volumes:
+      - streamer-cache:/data # cache temporário em disco; o janitor limpa por ociosidade
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # qBittorrent usado SÓ como motor de busca (o download/streaming é do streamer).
+  # Os plugins de busca são instalados por você, pela WebUI, e ficam no volume /config.
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${TZ:-America/Sao_Paulo}
+      # A porta de dentro DEVE ser igual à de fora: o qBittorrent compara a porta do cabeçalho Host
+      # com a dela e responde 401 "Unauthorized" se forem diferentes (ex.: 18081:8080).
+      WEBUI_PORT: ${QBIT_WEBUI_PORT:-18081}
+    ports:
+      - "127.0.0.1:${QBIT_WEBUI_PORT:-18081}:${QBIT_WEBUI_PORT:-18081}" # WebUI só local/túnel SSH
+    volumes:
+      - qbittorrent-config:/config
+      - qbittorrent-downloads:/downloads
+
+  # Prowlarr: gerenciador de indexadores. Os indexadores são cadastrados por você na WebUI e ficam no
+  # volume /config. O qBittorrent (plugin de busca "prowlarr") e, no futuro, a api consultam o Prowlarr
+  # pela rede interna (http://prowlarr:9696). Chave de API fixa, vinda do ambiente (nunca no repositório).
+  # WebUI publicada só em 127.0.0.1 (túnel SSH); não atribua domínio no Coolify.
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest # fixar uma versão antes de produção
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${TZ:-America/Sao_Paulo}
+      PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY:?defina PROWLARR_API_KEY no .env ou no Coolify}
+    ports:
+      - "127.0.0.1:${PROWLARR_PORT:-19696}:9696"
+    volumes:
+      - prowlarr-config:/config
+
+  # Ferramenta de teste da busca de fontes. Não sobe junto com a stack (profile "tools").
+  #   docker compose --profile tools run --rm sources -tmdb 123 -type movie -title "Sintel" -year 2010
+  sources:
+    build: ./api
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/sources"] # o ENTRYPOINT da imagem agora é o serviço api
+    environment:
+      QBIT_URL: http://qbittorrent:${QBIT_WEBUI_PORT:-18081}
+      QBIT_USER: ${QBIT_USER:-}
+      QBIT_PASS: ${QBIT_PASS:-}
+      QBIT_PLUGINS: ${QBIT_PLUGINS:-}
+      QBIT_DEBUG: ${QBIT_DEBUG:-}
+      SOURCES_FILE: ${SOURCES_FILE:-}
+      PROWLARR_URL: ${PROWLARR_URL:-http://prowlarr:9696}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+    depends_on:
+      - qbittorrent
+
+  # PostgreSQL do Pirateflix (perfis, sessões, lista, progresso). SEM porta publicada: só a api o
+  # alcança, pela rede interna. POSTGRES_PASSWORD é obrigatória. Backup do volume: responsabilidade
+  # do operador (não há rotina de backup ainda).
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pirateflix
+      POSTGRES_DB: pirateflix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env ou no Coolify}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pirateflix -d pirateflix"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # api do Pirateflix (Go): autenticação, catálogo TMDB, lista, progresso, escolha de fonte e URL
+  # assinada. SEM porta publicada: o nginx do serviço "web" roteia /api/ até aqui.
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      ADDR: ":8080"
+      # Formato chave=valor do pgx: aceita senhas com @ / : etc. (evite espaços, aspas e barra invertida).
+      DATABASE_URL: host=postgres port=5432 user=pirateflix password=${POSTGRES_PASSWORD} dbname=pirateflix sslmode=disable
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      STREAM_SECRET: ${STREAM_SECRET:?defina STREAM_SECRET no .env ou no Coolify}
+      STREAM_URL_TTL_MIN: ${STREAM_URL_TTL_MIN:-240}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?defina ADMIN_PASSWORD no .env ou no Coolify}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-2}
+      STREAMER_URL: http://streamer:8080
+      # Provedores de fontes (o Prowlarr ainda não é consultado direto pela api; ver plan.md, 10.9)
+      QBIT_URL: http://qbittorrent:${QBIT_WEBUI_PORT:-18081}
+      QBIT_USER: ${QBIT_USER:-}
+      QBIT_PASS: ${QBIT_PASS:-}
+      QBIT_PLUGINS: ${QBIT_PLUGINS:-}
+      QBIT_DEBUG: ${QBIT_DEBUG:-}
+      SOURCES_FILE: ${SOURCES_FILE:-}
+      # Prowlarr direto (opcional): só é usado se PROWLARR_API_KEY existir.
+      PROWLARR_URL: ${PROWLARR_URL:-http://prowlarr:9696}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      streamer:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Frontend (Vue, estático) + nginx: serve / e roteia /api/ -> api, /stream/ e /subs/ -> streamer.
+  # Único serviço HTTP do produto publicado (por padrão só em 127.0.0.1; WEB_BIND=0.0.0.0 só se não
+  # houver proxy na frente). No Coolify, atribua o domínio SÓ a este serviço.
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-18000}:80"
+    depends_on:
+      - api
+      - streamer
+
+  # Servidor de TESTE no navegador (busca + streaming numa origem só). Só para desenvolvimento:
+  # sem autenticação, publicado apenas em 127.0.0.1. Não use em produção nem atribua domínio.
+  # ATENÇÃO: ele NÃO assina URLs. Com STREAM_SECRET definido no streamer, /stream e /subs respondem
+  # 403 por este caminho; para usá-lo, rode o streamer sem STREAM_SECRET (modo dev).
+  #   docker compose --profile dev up -d --build devserver   ->  http://127.0.0.1:18090
+  devserver:
+    build: ./api
+    profiles: ["dev"]
+    entrypoint: ["/usr/local/bin/devserver"]
+    restart: unless-stopped
+    environment:
+      ADDR: 0.0.0.0:8090
+      STREAMER_URL: http://streamer:8080
+      QBIT_URL: http://qbittorrent:${QBIT_WEBUI_PORT:-18081}
+      QBIT_USER: ${QBIT_USER:-}
+      QBIT_PASS: ${QBIT_PASS:-}
+      QBIT_PLUGINS: ${QBIT_PLUGINS:-}
+      QBIT_DEBUG: ${QBIT_DEBUG:-}
+      SOURCES_FILE: ${SOURCES_FILE:-}
+    ports:
+      - "127.0.0.1:${DEV_PORT:-18090}:8090"
+    depends_on:
+      - streamer
+      - qbittorrent
+
+volumes:
+  postgres-data:
+  streamer-cache:
+  qbittorrent-config:
+  qbittorrent-downloads:
+  prowlarr-config:

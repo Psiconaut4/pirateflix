@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 STREAM - Teste de busca + streaming</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:16px; max-width:1150px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:16px; margin:16px 0 6px; }
+  input, select, button { padding:8px 12px; font-size:15px; margin:4px 6px 4px 0; background:#222; color:#eee; border:1px solid #444; border-radius:4px; }
+  input[type=text] { width:260px; } input[type=number] { width:90px; }
+  button { cursor:pointer; } button:disabled { opacity:.4; cursor:not-allowed; }
+  button.primary { background:#1d4ed8; border-color:#1d4ed8; }
+  .row { display:grid; grid-template-columns: 62px 1fr 120px 120px 80px 56px auto; gap:8px; align-items:center;
+         padding:6px 8px; border-bottom:1px solid #2a2a2a; font-size:14px; }
+  .row.head { opacity:.6; font-size:12px; text-transform:uppercase; }
+  .row .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:12px; margin-right:4px; border:1px solid #555; }
+  .badge.pt { background:#14532d; border-color:#166534; } .badge.en { background:#1e3a8a; border-color:#1d4ed8; }
+  .badge.unk { opacity:.7; }
+  .risk-ok { color:#4ade80; } .risk-suspect { color:#fbbf24; font-weight:600; } .risk-blocked { color:#f87171; font-weight:600; }
+  video { width:100%; max-height:62vh; background:#000; margin-top:8px; }
+  pre { background:#000; padding:10px; font-size:12.5px; overflow:auto; max-height:200px; white-space:pre-wrap; margin:4px 0; }
+  .warn { background:#3b2a00; border:1px solid #8a6100; padding:8px 12px; border-radius:4px; margin:8px 0; }
+  .err { background:#3b0d0d; border:1px solid #8a2020; padding:8px 12px; border-radius:4px; margin:8px 0; }
+  .info { background:#0f2a1a; border:1px solid #166534; padding:8px 12px; border-radius:4px; margin:8px 0; font-size:14px; line-height:1.5; }
+  .muted { opacity:.65; font-size:13px; }
+  #player { display:none; }
+</style>
+</head>
+<body>
+<h1>P4 STREAM - busca de fontes + streaming (teste)</h1>
+<div class="muted">Servidor de desenvolvimento: sem autenticação, só local. Os resultados vêm dos plugins do seu qBittorrent. Só o título é obrigatório.</div>
+
+<form id="searchForm">
+  <input id="title" type="text" placeholder="Título (obrigatório)" required autofocus>
+  <input id="year" type="number" placeholder="Ano (opcional)" style="width:130px">
+  <select id="type"><option value="">Qualquer tipo</option><option value="movie">Filme</option><option value="series">Série</option></select>
+  <input id="season" type="number" placeholder="Temp." style="display:none;width:70px">
+  <input id="episode" type="number" placeholder="Ep." style="display:none;width:70px">
+  <select id="audio" title="Filtra pelo idioma do áudio (deduzido do nome da release)">
+    <option value="">Qualquer áudio</option>
+    <option value="pt-br">Áudio: Português (pt-br)</option>
+    <option value="en">Áudio: Inglês (en)</option>
+  </select>
+  <button class="primary" id="btnSearch">Buscar</button>
+</form>
+<div id="searchInfo" class="muted"></div>
+<div id="results"></div>
+
+<div id="player">
+  <h2 id="playTitle">Player</h2>
+  <div id="playWarn"></div>
+  <div id="fileInfo"></div>
+  <div>
+    <select id="fileSel"></select>
+    <select id="subSel" title="Idioma da legenda: automática escolhe pelo áudio real do arquivo"><option value="auto">Legenda: automática</option><option value="">Legenda: nenhuma</option></select>
+    <button id="btnPlay">Reproduzir</button>
+    <button id="btnSeek">Seek p/ 50%</button>
+    <button id="btnDrop">Remover torrent</button>
+  </div>
+  <div id="subStatus" class="muted" style="min-height:1.3em"></div>
+  <div>
+    Sincronia da legenda:
+    <button data-d="-500">-0,5 s</button><button data-d="-100">-0,1 s</button>
+    <b id="subOffset" style="display:inline-block;min-width:64px;text-align:center">0,0 s</b>
+    <button data-d="100">+0,1 s</button><button data-d="500">+0,5 s</button>
+    <button id="subReset">Zerar</button>
+    <span class="muted">(+ atrasa, - adianta)</span>
+  </div>
+  <video id="v" controls playsinline></video>
+  <h2>Medições</h2><pre id="metrics">-</pre>
+  <h2>Status do torrent (atualiza a cada 2 s)</h2><pre id="status">-</pre>
+</div>
+
+<script src="/sublogic.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const v = $('v');
+let ih = null, files = [], subs = [];
+let audioLangs = [], embeddedSubs = [], subOptions = [], curTrack = null;
+let t0 = 0, tSeek = 0, waitingFirst = false, waitingSeek = false;
+const m = {};
+
+const fmtSize = b => !b ? '-' : b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+const fmtDur = s => { s = Math.round(s); const h = Math.floor(s / 3600), mi = Math.floor(s % 3600 / 60), se = s % 60;
+  return (h ? h + ':' + String(mi).padStart(2, '0') : mi) + ':' + String(se).padStart(2, '0'); };
+const showMetrics = () => { $('metrics').textContent = JSON.stringify(m, null, 2); };
+function box(cls, text) { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; }
+function boxLines(cls, lines) { const d = document.createElement('div'); d.className = cls;
+  lines.forEach((l, i) => { if (i) d.appendChild(document.createElement('br')); d.appendChild(document.createTextNode(l)); }); return d; }
+const LANG = { eng: 'Inglês (eng)', por: 'Português (por)', spa: 'Espanhol (spa)', ger: 'Alemão (ger)', fre: 'Francês (fre)', ita: 'Italiano (ita)', dut: 'Holandês (dut)', rus: 'Russo (rus)', jpn: 'Japonês (jpn)' };
+const langName = c => c ? (LANG[c] || c) : 'idioma não informado';
+
+// ---- busca ------------------------------------------------------------------------------------
+$('type').onchange = () => { const s = $('type').value === 'series'; $('season').style.display = $('episode').style.display = s ? '' : 'none'; };
+
+function audioCell(s) {
+  const c = document.createElement('span');
+  const langs = s.audio_langs || [];
+  if (!langs.length) { const b = document.createElement('span'); b.className = 'badge unk'; b.textContent = '?'; b.title = 'Idioma desconhecido (o nome da release indica outro idioma ou é ambíguo)'; c.appendChild(b); return c; }
+  langs.forEach(l => {
+    const b = document.createElement('span');
+    b.className = 'badge ' + (l === 'pt-br' ? 'pt' : l === 'en' ? 'en' : '');
+    b.textContent = l + (s.lang_inferred ? '*' : '');
+    b.title = s.lang_inferred ? 'Idioma INFERIDO (o nome não declara). Confirme no player: o relatório do arquivo mostra as faixas reais.' : 'Idioma declarado no nome da release';
+    c.appendChild(b);
+  });
+  return c;
+}
+function riskCell(s) {
+  const c = document.createElement('span');
+  const map = { ok: ['OK', 'risk-ok'], suspect: ['⚠ suspeito', 'risk-suspect'], blocked: ['⛔ bloqueado', 'risk-blocked'] };
+  const [txt, cls] = map[s.risk] || map.ok;
+  c.textContent = txt; c.className = cls;
+  c.title = (s.risk_reasons || []).join('\n') || 'Nome e tamanho sem sinais de risco. O conteúdo real só é verificado ao abrir o torrent.';
+  return c;
+}
+
+$('searchForm').onsubmit = async e => {
+  e.preventDefault();
+  $('btnSearch').disabled = true;
+  const res = $('results'); res.replaceChildren(); $('searchInfo').textContent = 'Buscando nos plugins do qBittorrent... (pode levar ~20 s)';
+  // Só o título é obrigatório: os demais campos vazios nem são enviados.
+  const p = new URLSearchParams({ title: $('title').value.trim() });
+  [['year', 'year'], ['type', 'type'], ['audio', 'audio']].forEach(([k, id]) => { const x = $(id).value.trim(); if (x) p.set(k, x); });
+  if ($('type').value === 'series') ['season', 'episode'].forEach(k => { const x = $(k).value.trim(); if (x) p.set(k, x); });
+  try {
+    const r = await fetch('/api/sources?' + p);
+    if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+    const j = await r.json();
+    const errs = Object.entries(j.errors || {});
+    $('searchInfo').textContent = j.sources.length + ' fontes em ' + (j.took_ms / 1000).toFixed(1) + ' s' + (j.cached ? ' (cache)' : '') +
+      (j.hidden_by_audio ? ' · ' + j.hidden_by_audio + ' ocultas pelo filtro de áudio' : '');
+    errs.forEach(([k, e]) => res.appendChild(box('err', 'Provedor ' + k + ': ' + e)));
+    // Avisos dos plugins do qBittorrent (ex.: plugin sem chave de API): não são torrents.
+    Object.entries(j.warnings || {}).forEach(([k, ws]) => ws.forEach(w => res.appendChild(box('warn', '⚠ Aviso de plugin (' + k + '): ' + w))));
+    if (j.sources.length) {
+      const h = document.createElement('div'); h.className = 'row head';
+      ['Qualid.', 'Release', 'Áudio', 'Risco', 'Tamanho', 'Seeds', ''].forEach(x => { const s = document.createElement('span'); s.textContent = x; h.appendChild(s); });
+      res.appendChild(h);
+    } else if (!errs.length) res.appendChild(box('warn', 'Nenhum resultado utilizável (magnet com seeds) para "' + $('title').value.trim() + '"' + ($('audio').value ? ' com o filtro de áudio atual' : '') + '. Confira o título e se há plugins ativados no qBittorrent.'));
+    j.sources.forEach(s => {
+      const row = document.createElement('div'); row.className = 'row';
+      const cell = (txt, cls) => { const c = document.createElement('span'); c.textContent = txt; if (cls) c.className = cls; return c; };
+      const t = cell(s.title, 't'); t.title = s.title + '\n' + s.provider + (s.codec ? ' · ' + s.codec : '');
+      row.append(cell(s.quality || '?'), t, audioCell(s), riskCell(s), cell(fmtSize(s.size_bytes)), cell(String(s.seeds)));
+      const b = document.createElement('button'); b.textContent = s.risk === 'suspect' ? 'Reproduzir…' : 'Reproduzir';
+      if (s.risk === 'blocked') { b.disabled = true; b.title = 'Bloqueado: ' + (s.risk_reasons || []).join('; '); }
+      b.onclick = () => {
+        if (s.risk === 'suspect' && !confirm('Esta fonte parece suspeita:\n- ' + (s.risk_reasons || []).join('\n- ') + '\n\nReproduzir mesmo assim?')) return;
+        load(s);
+      };
+      row.appendChild(b);
+      res.appendChild(row);
+    });
+  } catch (err) { $('searchInfo').textContent = ''; res.appendChild(box('err', 'Erro na busca: ' + err.message)); }
+  $('btnSearch').disabled = false;
+};
+
+// ---- carregar torrent, verificar e reproduzir -------------------------------------------------
+async function dropCurrent() {
+  if (ih) { try { await fetch('/api/drop/' + ih, { method: 'POST' }); } catch (e) {} }
+  v.removeAttribute('src'); v.load(); v.querySelectorAll('track').forEach(t => t.remove());
+  ih = null;
+}
+
+async function load(src) {
+  await dropCurrent();
+  Object.keys(m).forEach(k => delete m[k]);
+  $('player').style.display = 'block';
+  $('playTitle').textContent = src.title;
+  $('playWarn').replaceChildren(); $('fileInfo').replaceChildren();
+  $('player').scrollIntoView({ behavior: 'smooth' });
+  m.release = src.title; m.provedor = src.provider; m.seeds_informados = src.seeds;
+  m.metadados = 'carregando...'; showMetrics();
+  const t = performance.now();
+  try {
+    const r = await fetch('/api/add?magnet=' + encodeURIComponent(src.magnet));
+    if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+    const j = await r.json();
+    m.metadados = { tempo_ms: Math.round(performance.now() - t), infohash: j.infohash, arquivos: j.files.length };
+    m.seguranca_torrent = j.safety;
+
+    // 1) verificação pelos METADADOS (nada do conteúdo foi baixado)
+    if (j.safety.level === 'blocked') {
+      $('playWarn').appendChild(boxLines('err', ['⛔ Torrent BLOQUEADO pela verificação de segurança (nada foi baixado):', ...j.safety.reasons.map(x => '• ' + x)]));
+      showMetrics(); return; // o streamer já removeu a sessão
+    }
+    ih = j.infohash; files = j.files; subs = j.subtitles || [];
+    if (j.safety.level === 'suspect') {
+      $('playWarn').appendChild(boxLines('warn', ['⚠ Torrent suspeito:', ...j.safety.reasons.map(x => '• ' + x)]));
+      if (!confirm('O conteúdo deste torrent parece suspeito:\n- ' + j.safety.reasons.join('\n- ') + '\n\nContinuar mesmo assim?')) { await dropCurrent(); m.cancelado = 'pelo usuário'; showMetrics(); return; }
+    }
+
+    const fs = $('fileSel'); fs.replaceChildren();
+    files.filter(f => f.video).forEach(f => {
+      const o = document.createElement('option'); o.value = f.index;
+      o.textContent = f.path.split('/').pop() + ' (' + fmtSize(f.size) + ')';
+      if (f.index === j.default_file) o.selected = true; fs.appendChild(o);
+    });
+    if (!fs.options.length) { $('playWarn').appendChild(box('err', 'Este torrent não tem arquivo de vídeo reconhecido.')); showMetrics(); return; }
+    showMetrics();
+    play();
+  } catch (e) { m.metadados = 'ERRO: ' + e.message; showMetrics(); }
+}
+
+// 2) verificação do ARQUIVO em duas etapas. Etapa 1 (rápida, ~1 s): assinatura real dos primeiros
+//    bytes; só então o vídeo é carregado. Etapa 2 (segundo plano): ffprobe confirma o vídeo e lista
+//    as faixas; se reprovar, a reprodução é interrompida.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function fetchVerify() {
+  const r = await fetch('/api/verify/' + ih + '?file=' + $('fileSel').value);
+  if (!r.ok) throw new Error('verificação: ' + r.status + ' ' + await r.text());
+  return r.json();
+}
+async function verifyFile() {
+  const t = performance.now();
+  $('fileInfo').replaceChildren(box('muted', 'Verificando a assinatura do arquivo...'));
+  const rep = await fetchVerify();
+  m.verificacao_assinatura = { ok: rep.ok, tempo_ms: Math.round(performance.now() - t) };
+  if (!renderReport(rep)) return null;
+  if (rep.probe_pending) pollProbe(ih, $('fileSel').value, t);
+  return rep;
+}
+async function pollProbe(cur, file, t) {
+  for (let i = 0; i < 70; i++) {
+    await sleep(1500);
+    if (cur !== ih || file !== $('fileSel').value) return; // trocou de torrent/arquivo
+    let rep; try { rep = await fetchVerify(); } catch (e) { continue; }
+    if (rep.probe_pending) continue;
+    m.verificacao_ffprobe = { ok: rep.ok, tempo_ms: Math.round(performance.now() - t) };
+    if (!renderReport(rep)) { v.pause(); v.removeAttribute('src'); v.load(); m.interrompido = 'reprovado no ffprobe'; }
+    showMetrics(); return;
+  }
+}
+// Desenha o relatório; devolve false se o arquivo foi reprovado.
+function renderReport(rep) {
+  const box0 = $('fileInfo'); box0.replaceChildren();
+  if (!rep.ok) { box0.appendChild(boxLines('err', ['⛔ Arquivo REPROVADO na verificação (não será reproduzido):', ...(rep.reasons || []).map(x => '• ' + x)])); return false; }
+  if (rep.probe_pending) { box0.appendChild(boxLines('info', ['✔ Assinatura verificada: é um arquivo de vídeo, não um executável nem arquivo compactado.', 'Analisando as faixas (áudio, legendas) com o ffprobe em segundo plano... a reprodução já pode começar.'])); return true; }
+
+  const st = rep.streams || [];
+  const vid = st.filter(s => s.type === 'video').map(s => s.codec + (s.profile ? ' ' + s.profile : ''));
+  const aud = st.filter(s => s.type === 'audio');
+  const sub = st.filter(s => s.type === 'subtitle');
+  const lines = ['✔ Arquivo verificado · ' + rep.container + (rep.duration_sec ? ' · ' + fmtDur(rep.duration_sec) : ''),
+    'Vídeo: ' + (vid.join(', ') || '-'),
+    'Áudio: ' + (aud.map(a => langName(a.lang) + ' ' + a.codec + (a.channels ? ' ' + a.channels + 'ch' : '')).join(' | ') || 'nenhuma faixa'),
+    'Legendas embutidas: ' + (sub.length ? sub.map(s => SubLogic.label(s.lang) + (s.convertible ? '' : ' (imagem, não suportada)')).join(', ') : 'nenhuma')];
+  box0.appendChild(boxLines('info', lines));
+  (rep.hints || []).forEach(h => box0.appendChild(box('warn', 'ℹ ' + h)));
+  // O filtro pediu um idioma? Confere com as faixas REAIS do arquivo.
+  const want = { 'pt-br': 'por', en: 'eng' }[$('audio').value];
+  if (want && aud.length && !aud.some(a => a.lang === want))
+    box0.appendChild(box('warn', 'Você filtrou por ' + $('audio').value + ', mas este arquivo não tem faixa de áudio nesse idioma. Faixas: ' + aud.map(a => langName(a.lang)).join(', ') + '.'));
+  onReportFinal(rep); // com as faixas reais, a legenda automática já pode ser decidida
+  return true;
+}
+
+async function play() {
+  delete m.primeiro_frame_ms; delete m.seek_ms; delete m.erro_video; delete m.erro_play;
+  const f = files.find(x => String(x.index) === $('fileSel').value);
+  m.arquivo = f ? f.path.split('/').pop() : '?';
+  v.removeAttribute('src'); v.load();
+  resetSubs();
+  const cur = ih;
+  try {
+    const rep = await verifyFile();
+    if (!rep || cur !== ih) { showMetrics(); return; }
+  } catch (e) { m.erro_verificacao = e.message; $('fileInfo').replaceChildren(box('err', e.message)); showMetrics(); return; }
+  waitingFirst = true; t0 = performance.now();
+  v.src = '/stream/' + ih + '?file=' + $('fileSel').value;
+  v.play().catch(e => { m.erro_play = e.message; showMetrics(); });
+}
+$('btnPlay').onclick = () => { if (ih) play(); };
+$('fileSel').onchange = () => { if (ih) play(); };
+
+$('btnSeek').onclick = () => {
+  if (!v.duration) return;
+  waitingSeek = true; tSeek = performance.now();
+  v.currentTime = v.duration / 2; v.play().catch(() => {});
+};
+$('btnDrop').onclick = async () => { await dropCurrent(); m.drop = 'removido'; showMetrics(); };
+
+v.addEventListener('playing', () => {
+  if (waitingFirst) { waitingFirst = false; m.primeiro_frame_ms = Math.round(performance.now() - t0); }
+  if (waitingSeek) { waitingSeek = false; m.seek_ms = Math.round(performance.now() - tSeek); }
+  showMetrics();
+});
+v.addEventListener('error', () => {
+  if (!ih) return;
+  m.erro_video = v.error ? ('código ' + v.error.code + (v.error.message ? ' - ' + v.error.message : '')) : 'desconhecido';
+  if (v.error && v.error.code === 4)
+    $('playWarn').appendChild(box('err', 'O navegador não conseguiu decodificar este arquivo (formato/codec de vídeo ou áudio não suportado). Veja os avisos do relatório acima, ou teste outra release.'));
+  showMetrics();
+});
+
+// ---- legendas: escolha do idioma, seleção AUTOMÁTICA e sincronia ------------------------------
+// Fontes: arquivos de legenda do torrent (instantâneas) e legendas embutidas no vídeo (exigem
+// extração: o streamer lê o arquivo todo, em segundo plano, com progresso). A decisão automática
+// usa o áudio REAL do arquivo (SubLogic.autoPick) e só dispara a extração se escolher uma embutida.
+let subOffset = 0, subTimer = null, subToken = 0, subBase = '', subExtra = '';
+
+const shortLabel = o => SubLogic.label(o.lang) + (o.title ? ' · ' + o.title : '');
+function renderSubStatus() { $('subStatus').textContent = subBase + (subExtra ? ' · ' + subExtra : ''); }
+function setSubStatus(base) { subBase = base; subExtra = ''; renderSubStatus(); }
+function setSubExtra(extra) { subExtra = extra; renderSubStatus(); }
+
+function mountTrack() {
+  v.querySelectorAll('track').forEach(t => t.remove());
+  if (!curTrack) return;
+  const t = document.createElement('track');
+  t.kind = 'subtitles'; t.label = curTrack.label; t.srclang = curTrack.lang || 'und'; t.default = true;
+  t.src = curTrack.base + (subOffset ? (curTrack.base.includes('?') ? '&' : '?') + 'offset_ms=' + subOffset : '');
+  t.addEventListener('load', () => { try { t.track.mode = 'showing'; } catch (e) {} });
+  v.appendChild(t);
+}
+function setTrack(opt, base) { curTrack = { base, label: shortLabel(opt), lang: opt.lang }; mountTrack(); subExtra = ''; renderSubStatus(); }
+function clearTrack() { subToken++; curTrack = null; mountTrack(); }
+
+function rebuildSubOptions() {
+  const keep = $('subSel').value;
+  subOptions = SubLogic.buildOptions(subs, embeddedSubs);
+  const ss = $('subSel');
+  ss.replaceChildren(new Option('Legenda: automática', 'auto'), new Option('Legenda: nenhuma', ''));
+  subOptions.forEach(o => ss.appendChild(new Option(o.text, o.value)));
+  ss.value = [...ss.options].some(o => o.value === keep) ? keep : 'auto';
+}
+function resetSubs() { // novo arquivo: nada do anterior vale
+  subToken++; audioLangs = []; embeddedSubs = []; curTrack = null; mountTrack();
+  rebuildSubOptions();
+  setSubStatus($('subSel').value === 'auto' ? 'Legenda automática: aguardando a análise das faixas do arquivo...' : '');
+}
+function onReportFinal(rep) {
+  const st = rep.streams || [];
+  audioLangs = st.filter(s => s.type === 'audio').map(s => s.lang).filter(Boolean);
+  embeddedSubs = st.filter(s => s.type === 'subtitle' && s.convertible).map(s => ({ index: s.index, lang: s.lang, title: s.title }));
+  rebuildSubOptions();
+  if ($('subSel').value === 'auto') applyAuto();
+}
+function applyAuto() {
+  const r = SubLogic.autoPick(audioLangs, subOptions);
+  m.legenda_automatica = { escolha: r.option ? r.option.value : null, motivo: r.reason }; showMetrics();
+  if (!r.option) { clearTrack(); setSubStatus('Legenda automática: nenhuma (' + r.reason + ').'); return; }
+  setSubStatus('Legenda automática: ' + shortLabel(r.option) + ' (' + r.reason + ').');
+  activate(r.option);
+}
+function onSubChange() {
+  const val = $('subSel').value;
+  if (val === 'auto') { applyAuto(); return; }
+  if (val === '') { clearTrack(); setSubStatus('Legenda desligada.'); return; }
+  const o = subOptions.find(x => x.value === val);
+  if (!o) return;
+  setSubStatus('Legenda escolhida: ' + shortLabel(o) + '.');
+  activate(o);
+}
+$('subSel').onchange = onSubChange;
+
+// activate mostra a legenda; se for embutida, extrai primeiro (POST) e acompanha o progresso (GET).
+async function activate(opt) {
+  const tok = ++subToken, cur = ih, file = $('fileSel').value;
+  const alive = () => tok === subToken && cur === ih && file === $('fileSel').value;
+  curTrack = null; mountTrack();
+  if (opt.kind === 'ext') { setTrack(opt, '/subs/' + cur + '?file=' + opt.id); return; }
+  const t0e = performance.now();
+  let started = false;
+  for (let i = 0; i < 400 && alive(); i++) { // ~13 min no máximo
+    let r;
+    try { r = await fetch('/api/subs/' + cur + '?file=' + file, { method: started ? 'GET' : 'POST' }); }
+    catch (e) { if (alive()) setSubExtra('erro de rede: ' + e.message); return; }
+    if (!alive()) return;
+    if (r.status === 409) { setSubExtra('aguardando a análise das faixas...'); await sleep(1500); continue; }
+    if (!r.ok) { setSubExtra('não foi possível extrair (' + r.status + '): ' + await r.text()); return; }
+    const st = await r.json(); started = true;
+    if (!alive()) return;
+    if (st.state === 'error') { setSubExtra('falha na extração: ' + st.error); return; }
+    const tr = (st.tracks || []).find(x => x.index === opt.id);
+    if (st.state === 'done') {
+      if (tr && tr.ready) { m.extracao_legenda_ms = Math.round(performance.now() - t0e); showMetrics(); setTrack(opt, '/subs/' + cur + '?file=' + file + '&track=' + opt.id); }
+      else setSubExtra('esta faixa não pôde ser extraída' + (st.error ? ': ' + st.error : ''));
+      return;
+    }
+    setSubExtra('extraindo legendas embutidas (precisa baixar o arquivo todo): ' + st.progress_pct + '%');
+    await sleep(2000);
+  }
+}
+
+function setOffset(ms) {
+  subOffset = Math.max(-600000, Math.min(600000, ms));
+  $('subOffset').textContent = (subOffset > 0 ? '+' : '') + (subOffset / 1000).toFixed(1).replace('.', ',') + ' s';
+  clearTimeout(subTimer); subTimer = setTimeout(mountTrack, 250);
+}
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => setOffset(subOffset + Number(b.dataset.d)));
+$('subReset').onclick = () => setOffset(0);
+
+// ---- status do torrent atual ------------------------------------------------------------------
+setInterval(async () => {
+  if (!ih) { $('status').textContent = '-'; return; }
+  try {
+    const j = await (await fetch('/api/status')).json();
+    const t = (j.torrents || []).find(x => x.infohash === ih);
+    $('status').textContent = JSON.stringify({ torrent: t || '(removido)', go_sys_mb: j.go_sys_mb, goroutines: j.goroutines }, null, 2);
+  } catch (e) { $('status').textContent = 'sem resposta: ' + e.message; }
+}, 2000);
+</script>
+</body>
+</html>
