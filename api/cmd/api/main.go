@@ -26,6 +26,7 @@ import (
 	"p4stream/api/internal/play"
 	"p4stream/api/internal/registry"
 	"p4stream/api/internal/sources"
+	"p4stream/api/internal/subtitles"
 )
 
 func main() {
@@ -78,9 +79,17 @@ func main() {
 		log.Warn("TMDB_API_KEY não definida: o catálogo responderá que não está configurado")
 	}
 
+	// Legendas online (opcional): desligadas se faltar qualquer um dos três valores.
+	osub := subtitles.NewOpenSubtitles(os.Getenv("OPENSUBTITLES_API_KEY"), os.Getenv("OPENSUBTITLES_USER"), os.Getenv("OPENSUBTITLES_PASS"))
+	if osub == nil {
+		log.Warn("OPENSUBTITLES_API_KEY/USER/PASS não definidos: legendas online desligadas (só as do torrent e as embutidas)")
+	} else {
+		log.Info("legendas online (OpenSubtitles) ligadas")
+	}
+
 	streamer := play.NewStreamerClient(cfg.StreamerURL)
 	svc := play.NewService(play.Deps{
-		Store: store, Catalog: cat, Agg: agg, Providers: len(providers), Streamer: streamer,
+		Store: store, Catalog: cat, Agg: agg, Providers: len(providers), Streamer: streamer, Subs: osub,
 		Secret: cfg.StreamSecret, TTL: cfg.StreamTTL, Log: log,
 	})
 	go svc.Janitor(ctx)

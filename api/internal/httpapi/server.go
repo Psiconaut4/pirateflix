@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/play/{play_id}", s.authed(s.handlePlayStatus))
 	mux.HandleFunc("POST /api/play/{play_id}/subtitles/{track_id}/prepare", s.authed(s.handlePrepareSubtitle))
 	mux.HandleFunc("DELETE /api/play/{play_id}", s.authed(s.handlePlayCancel))
+	mux.HandleFunc("GET /api/xsubs/{play_id}", s.handleExternalSubtitle) // URL assinada, sem sessão
 
 	// estado
 	mux.HandleFunc("GET /api/status", s.authed(s.handleStatus))

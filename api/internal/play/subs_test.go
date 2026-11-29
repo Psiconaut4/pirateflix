@@ -143,3 +143,21 @@ func TestRotulosDeLegenda(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalBeatsEmbeddedButNotFile(t *testing.T) {
+	emb := []SubEmbedded{{Index: 4, Lang: "por"}}
+	ext := []SubExternal{{FileID: 77, Lang: "pt", Brazilian: true}, {FileID: 78, Lang: "en"}}
+	opts := BuildSubOptions(nil, emb, ext...)
+	if opts[0].Kind != "external" || opts[len(opts)-1].Kind != "embedded" {
+		t.Fatalf("ordem esperada: externas antes das embutidas: %+v", opts)
+	}
+	o, _ := AutoPickSubtitle([]string{"eng"}, opts, "pt")
+	if o == nil || o.ID != "x77" || o.Label != "Português (Brasil) (online)" {
+		t.Errorf("a online (instantânea) deve ser a automática: %+v", o)
+	}
+	files := []SubFile{{Index: 9, Lang: "pt-br", Path: "a.pt-br.srt"}} // pt-br: empata em "brasileira" e o arquivo vem primeiro
+	o, _ = AutoPickSubtitle([]string{"eng"}, BuildSubOptions(files, emb, ext...), "pt")
+	if o == nil || o.Kind != "file" {
+		t.Errorf("arquivo do torrent vence a online: %+v", o)
+	}
+}

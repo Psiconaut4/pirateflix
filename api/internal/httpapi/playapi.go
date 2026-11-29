@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 
 	"p4stream/api/internal/catalog"
 	"p4stream/api/internal/db"
 	"p4stream/api/internal/play"
+	"p4stream/api/internal/streamurl"
 )
 
 var reSourceID = regexp.MustCompile(`^[0-9a-f]{24}$`)
@@ -211,6 +213,37 @@ func (s *Server) handlePrepareSubtitle(w http.ResponseWriter, r *http.Request, p
 	default:
 		s.log.Warn("preparar legenda", "erro", err.Error())
 		writeError(w, http.StatusBadGateway, "subtitle_failed", "Não foi possível preparar a legenda agora.")
+	}
+}
+
+// GET /api/xsubs/{play_id}?track=..&exp=..&sig=..[&offset_ms=N]  -> WebVTT (legenda online).
+// Sem autenticação por sessão: o <track> do navegador/TV não envia cabeçalho; vale a URL assinada
+// (a api só a entrega na resposta de GET /api/play/{play_id}, que é autenticada).
+func (s *Server) handleExternalSubtitle(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	exp, err := strconv.ParseInt(q.Get("exp"), 10, 64)
+	off := 0
+	if v := q.Get("offset_ms"); v != "" {
+		off, _ = strconv.Atoi(v)
+	}
+	if err != nil || off < -maxOffsetMs || off > maxOffsetMs {
+		writeError(w, http.StatusBadRequest, "bad_request", "Link de legenda inválido.")
+		return
+	}
+	vtt, err := s.play.ExternalSubtitle(r.Context(), r.PathValue("play_id"), q.Get("track"), exp, q.Get("sig"), off)
+	switch {
+	case err == nil:
+		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(vtt)
+	case errors.Is(err, streamurl.ErrInvalid):
+		writeError(w, http.StatusForbidden, "forbidden", "Link de legenda inválido ou expirado.")
+	case errors.Is(err, play.ErrJobNotFound), errors.Is(err, play.ErrTrackNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "Legenda não encontrada.")
+	case errors.Is(err, play.ErrNotReady):
+		writeError(w, http.StatusConflict, "not_ready", "A reprodução ainda não está pronta.")
+	default:
+		writeError(w, http.StatusBadGateway, "subtitle_failed", "Não foi possível obter a legenda agora.")
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"p4stream/api/internal/db"
 	"p4stream/api/internal/sources"
 	"p4stream/api/internal/streamurl"
+	"p4stream/api/internal/subtitles"
 )
 
 var (
@@ -43,17 +44,17 @@ const (
 
 // Mensagens humanas (nunca detalhes técnicos).
 const (
-	msgSearching   = "Procurando a melhor versão…"
-	msgPreparing   = "Preparando…"
-	msgAlmost      = "Quase lá…"
-	msgRetry       = "Tentando outra versão…"
-	msgReady       = "Pronto."
-	msgConfirm     = "Este arquivo parece incomum. Reproduzir mesmo assim?"
-	msgNoSources   = "Não encontramos nenhuma versão disponível deste título."
-	msgSearchDown  = "A busca de versões está fora do ar agora. Tente de novo em instantes."
-	msgAllFailed   = "Não conseguimos reproduzir este título agora. Tente de novo ou escolha outra versão."
-	msgNoCatalog   = "Não conseguimos carregar as informações deste título agora. Tente de novo em instantes."
-	msgUnexpected  = "Algo deu errado ao preparar a reprodução. Tente de novo."
+	msgSearching  = "Procurando a melhor versão…"
+	msgPreparing  = "Preparando…"
+	msgAlmost     = "Quase lá…"
+	msgRetry      = "Tentando outra versão…"
+	msgReady      = "Pronto."
+	msgConfirm    = "Este arquivo parece incomum. Reproduzir mesmo assim?"
+	msgNoSources  = "Não encontramos nenhuma versão disponível deste título."
+	msgSearchDown = "A busca de versões está fora do ar agora. Tente de novo em instantes."
+	msgAllFailed  = "Não conseguimos reproduzir este título agora. Tente de novo ou escolha outra versão."
+	msgNoCatalog  = "Não conseguimos carregar as informações deste título agora. Tente de novo em instantes."
+	msgUnexpected = "Algo deu errado ao preparar a reprodução. Tente de novo."
 )
 
 // MediaRef identifica o que se quer ver. Filme: Season/Episode = 0.
@@ -84,6 +85,7 @@ type Deps struct {
 	Agg       *sources.Aggregator
 	Providers int // quantos provedores de fontes estão registrados
 	Streamer  *StreamerClient
+	Subs      *subtitles.OpenSubtitles // nil = legendas online desligadas
 	Secret    []byte
 	TTL       time.Duration // validade das URLs assinadas
 	Log       *slog.Logger
@@ -94,10 +96,13 @@ type Service struct {
 	mu         sync.Mutex
 	jobs       map[string]*job
 	searchDown atomic.Bool
+
+	xmu    sync.Mutex     // serializa downloads de legendas externas (gastam cota)
+	xcache map[int][]byte // file_id do OpenSubtitles -> .srt já baixado (1 download por legenda)
 }
 
 func NewService(d Deps) *Service {
-	s := &Service{Deps: d, jobs: map[string]*job{}}
+	s := &Service{Deps: d, jobs: map[string]*job{}, xcache: map[int][]byte{}}
 	s.searchDown.Store(d.Providers == 0)
 	return s
 }
@@ -351,6 +356,7 @@ type readyState struct {
 	audioLabel  string
 	defaultSub  string
 	tracks      []SubOption
+	ref         MediaRef
 	compat      bool // áudio precisa ser convertido pelo streamer (AC3/DTS ou outra faixa)
 	audioIdx    int  // índice da faixa de áudio no arquivo (usado no modo compat)
 }
@@ -699,9 +705,10 @@ func (s *Service) attempt(ctx context.Context, j *job, d *catalog.Detail, ref Me
 			emb = append(emb, SubEmbedded{Index: st.Index, Lang: st.Lang, Title: st.Title})
 		}
 	}
-	opts := BuildSubOptions(subFiles, emb)
+	ext := s.externalSubs(ctx, ref, j.prefs, subFiles)
+	opts := BuildSubOptions(subFiles, emb, ext...)
 
-	rs := &readyState{ih: ih, file: idx, versionID: s.SourceID(c.InfoHash), audioLabel: audioLabel(audio), tracks: opts}
+	rs := &readyState{ih: ih, file: idx, versionID: s.SourceID(c.InfoHash), audioLabel: audioLabel(audio), tracks: opts, ref: ref}
 	if aIdx, aLang, compat := pickAudio(rep, j.prefs.AudioLang); compat {
 		rs.compat, rs.audioIdx = true, aIdx
 		if aLang != "" {
@@ -878,7 +885,7 @@ type ReadyView struct {
 	DurationSec       int                 `json:"duration_sec"`
 	AudioLabel        string              `json:"audio_label"`
 	Compat            bool                `json:"compat"` // o player busca por tempo (&start=) em vez de Range
-	SubtitleTracks   []SubtitleTrackView `json:"subtitle_tracks"`
+	SubtitleTracks    []SubtitleTrackView `json:"subtitle_tracks"`
 	DefaultSubtitleID *string             `json:"default_subtitle_id"`
 }
 
@@ -940,6 +947,10 @@ func (s *Service) Status(ctx context.Context, id string, profileID int64) (*Stat
 			t.Ready, t.ProgressPct = true, 100
 			u := streamurl.Subs(s.Secret, rd.ih, o.Index, -1, exp)
 			t.URL = &u
+		case "external":
+			t.Ready, t.ProgressPct = true, 100
+			u := xsubsURL(s.Secret, id, o.ID, exp)
+			t.URL = &u
 		default:
 			if embState != nil {
 				for _, tr := range embState.Tracks {
@@ -997,7 +1008,7 @@ func (s *Service) PrepareSubtitle(ctx context.Context, id string, profileID int6
 	if opt == nil {
 		return ErrTrackNotFound
 	}
-	if opt.Kind == "file" {
+	if opt.Kind == "file" || opt.Kind == "external" {
 		return nil // já está pronta
 	}
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)

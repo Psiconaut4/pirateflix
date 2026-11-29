@@ -75,10 +75,17 @@ type SubEmbedded struct {
 	Title string
 }
 
+// SubExternal é uma legenda achada num provedor externo (OpenSubtitles); FileID identifica o arquivo lá.
+type SubExternal struct {
+	FileID    int
+	Lang      string
+	Brazilian bool
+}
+
 // SubOption é uma legenda candidata, já com o rótulo em português.
 type SubOption struct {
 	ID        string // "f<índice do arquivo>" ou "e<índice do stream>"
-	Kind      string // "file" ou "embedded"
+	Kind      string // "file", "external" (OpenSubtitles) ou "embedded"
 	Index     int
 	Lang      string // canônico: pt, en...
 	Forced    bool
@@ -96,13 +103,17 @@ func langRank(l string) int {
 	return 2
 }
 
-// BuildSubOptions junta as legendas. Ordem: arquivos antes das embutidas (são instantâneas; as
-// embutidas exigem extração); dentro de cada grupo, pt, en e depois os demais por idioma.
-func BuildSubOptions(files []SubFile, emb []SubEmbedded) []SubOption {
+// BuildSubOptions junta as legendas. Ordem: arquivos do torrent, externas (online) e embutidas.
+// Arquivos e externas são instantâneas; as embutidas exigem extração (baixam o arquivo todo).
+// Dentro de cada grupo, pt, en e depois os demais por idioma.
+func BuildSubOptions(files []SubFile, emb []SubEmbedded, ext ...SubExternal) []SubOption {
 	mk := func(kind string, idx int, rawLang, title string) SubOption {
 		prefix := "f"
-		if kind == "embedded" {
+		switch kind {
+		case "embedded":
 			prefix = "e"
+		case "external":
+			prefix = "x"
 		}
 		return SubOption{
 			ID: fmt.Sprintf("%s%d", prefix, idx), Kind: kind, Index: idx, Lang: CanonLang(rawLang),
@@ -110,9 +121,14 @@ func BuildSubOptions(files []SubFile, emb []SubEmbedded) []SubOption {
 			Brazilian: reBrazilian.MatchString(title) || reBrazilian.MatchString(rawLang),
 		}
 	}
-	var ext, emd []SubOption
+	var fil, onl, emd []SubOption
 	for _, f := range files {
-		ext = append(ext, mk("file", f.Index, f.Lang, f.Path))
+		fil = append(fil, mk("file", f.Index, f.Lang, f.Path))
+	}
+	for _, e := range ext {
+		o := mk("external", e.FileID, e.Lang, "")
+		o.Brazilian = e.Brazilian
+		onl = append(onl, o)
 	}
 	for _, e := range emb {
 		emd = append(emd, mk("embedded", e.Index, e.Lang, e.Title))
@@ -129,9 +145,10 @@ func BuildSubOptions(files []SubFile, emb []SubEmbedded) []SubOption {
 			return a.Index < b.Index
 		})
 	}
-	sortGroup(ext)
+	sortGroup(fil)
+	sortGroup(onl)
 	sortGroup(emd)
-	out := append(ext, emd...)
+	out := append(append(fil, onl...), emd...)
 
 	// Rótulos: "Português", "Português (Brasil)", "... (forçada)"; repetidos ganham número.
 	count := map[string]int{}
@@ -142,6 +159,9 @@ func BuildSubOptions(files []SubFile, emb []SubEmbedded) []SubOption {
 		}
 		if out[i].Forced {
 			label += " (forçada)"
+		}
+		if out[i].Kind == "external" {
+			label += " (online)"
 		}
 		count[label]++
 		if n := count[label]; n > 1 {

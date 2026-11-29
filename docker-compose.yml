@@ -70,6 +70,13 @@ services:
       PGID: "1000"
       TZ: ${TZ:-America/Sao_Paulo}
       PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY:?defina PROWLARR_API_KEY no .env ou no Coolify}
+    # DNS público: o DNS padrão do host/provedor bloqueia alguns domínios de indexadores (ex.: eztvx.to
+    # não resolve). Sem IPv6: o container não tem rota IPv6 e o Prowlarr tentava o endereço AAAA primeiro.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
     ports:
       - "127.0.0.1:${PROWLARR_PORT:-19696}:9696"
     volumes:
@@ -121,6 +128,10 @@ services:
       # Formato chave=valor do pgx: aceita senhas com @ / : etc. (evite espaços, aspas e barra invertida).
       DATABASE_URL: host=postgres port=5432 user=pirateflix password=${POSTGRES_PASSWORD} dbname=pirateflix sslmode=disable
       TMDB_API_KEY: ${TMDB_API_KEY:-}
+      # Legendas online (opcional): sem os três, ficam desligadas.
+      OPENSUBTITLES_API_KEY: ${OPENSUBTITLES_API_KEY:-}
+      OPENSUBTITLES_USER: ${OPENSUBTITLES_USER:-}
+      OPENSUBTITLES_PASS: ${OPENSUBTITLES_PASS:-}
       STREAM_SECRET: ${STREAM_SECRET:?defina STREAM_SECRET no .env ou no Coolify}
       STREAM_URL_TTL_MIN: ${STREAM_URL_TTL_MIN:-240}
       ADMIN_USER: ${ADMIN_USER:-admin}

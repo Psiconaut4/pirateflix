@@ -870,3 +870,21 @@ O admin abriu `http://<IP do PC>:5173` (Vite em modo `dev:stack`, stack real) nu
 - Testes de unidade (api e streamer) e conversão conferida com ffmpeg local (AC3 5.1 → H.264 copiado + AAC estéreo).
 
 **Não verificado:** reprodução real no Chrome Android/celular, busca (seek) e legenda em compat, uso de CPU/RAM na VPS. **Limites conhecidos:** iOS/Safari exige Range e provavelmente não toca o fluxo compat; HEVC não é tratado; a imagem pode começar alguns segundos antes do ponto buscado.
+
+### 12.12 Legendas online (OpenSubtitles) e teste dos indexadores (29/11/2026)
+**Legenda lenta:** a embutida em MKV exige baixar o arquivo todo (10.8). Agora, na preparação da reprodução, a api **pesquisa** no OpenSubtitles por ID do TMDB (filme: `tmdb_id`; episódio: `parent_tmdb_id` + temporada + episódio; idiomas pt-br, pt-pt, en), sem gastar cota. Escolhe uma legenda por idioma (sem marcação para surdos, pt-BR sobre pt-PT, mais baixada) e a oferece como faixa **"… (online)"**, pronta na hora. Ordem das faixas: arquivos do torrent, online, embutidas; a automática segue a regra de 10.8 (com a online antes da embutida). Não pesquisa quando o torrent já traz legenda de arquivo no idioma preferido.
+- **Download** (gasta cota) só quando o player pede a legenda: `GET /api/xsubs/{play_id}?track=&exp=&sig=[&offset_ms=]`, URL assinada pela api (o `<track>` não envia cabeçalho). Uma vez por `file_id` (cache em memória, 300 entradas; perde-se ao reiniciar a api); a conversão SRT→WebVTT e o ajuste de sincronia são refeitos a cada pedido sem novo download. Trata BOM e ISO-8859-1/CP1252.
+- **Configuração:** `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER` e `OPENSUBTITLES_PASS` (Coolify). Sem os três, o recurso fica desligado. Nunca em log nem em erro. 429 vira *backoff* (respeita `Retry-After`); 406 = cota esgotada (a faixa some do uso, a reprodução segue).
+- **Não verificado:** nenhuma chamada real (sem chave aqui). Os nomes de campos e parâmetros da API v1 foram escritos conforme a documentação pública lembrada e testados só contra um servidor simulado; **conferir com a conta real**. Cota diária de downloads e se o uso exige plano comercial: continuam a confirmar (10.2). Web não mudou.
+
+**Indexadores (teste real, Prowlarr 3.1.0.5799 local, rede do admin):**
+| Indexador | Resultado | Causa |
+|---|---|---|
+| YTS, The Pirate Bay, Nyaa.si | passam | — |
+| Internet Archive | passou desta vez (falhara antes) | instável |
+| LimeTorrents | **passa com DNS público** | o DNS padrão não resolvia; mas **não traz infohash** (só `.torrent`), então a api o descarta |
+| EZTV | com DNS público, **bloqueado pelo Cloudflare** | `eztvx.to` não resolvia no DNS padrão; resolvido, cai no Cloudflare |
+| 1337x, KickassTorrents | bloqueados pelo Cloudflare | exigem FlareSolverr |
+| TorrentGalaxy, TorLock, MagnetDL, Torrents.csv, TokyoTosho | indisponíveis no catálogo público | — |
+- **Correção feita:** `docker-compose.yml` (serviço `prowlarr`) ganhou `dns: 1.1.1.1, 8.8.8.8` e IPv6 desligado (o container não tem rota IPv6 e tentava o AAAA primeiro).
+- **Resta:** EZTV (o principal para séries), 1337x e KAT só voltam com **FlareSolverr** (mais um container + configurar proxy no Prowlarr). A VPS pode se comportar diferente da rede local; reteste lá com `tools/prowlarr-setup.ps1` por túnel SSH.

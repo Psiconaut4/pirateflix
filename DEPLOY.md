@@ -28,6 +28,7 @@ nas variáveis de ambiente do Coolify. O que não foi verificado está marcado c
 | `ADMIN_PASSWORD` | sim | senha inicial do admin (só vale na 1ª inicialização, quando não há perfis); troque depois em Configurações |
 | `ADMIN_USER` | não | padrão `admin` |
 | `TMDB_API_KEY` | sim | chave da sua conta TMDB |
+| `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER`, `OPENSUBTITLES_PASS` | não | legendas online (OpenSubtitles); sem os três, ficam desligadas |
 | `PROWLARR_API_KEY` | sim p/ Prowlarr | `openssl rand -hex 16`; precisa ser igual à do `prowlarr.json` do plugin (seção 5) |
 | `QBIT_USER`, `QBIT_PASS` | sim | credenciais da WebUI do qBittorrent (as mesmas do volume importado, se importar) |
 | `QBIT_PLUGINS` | não | vazio = só plugins ativados |
