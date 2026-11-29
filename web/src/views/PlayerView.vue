@@ -875,7 +875,16 @@ onMounted(() => {
   })
 })
 
+// O aviso de idioma não pode ficar na tela para sempre: some sozinho depois de alguns segundos.
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+watch(notice, (v) => {
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = undefined
+  if (v) noticeTimer = setTimeout(() => { notice.value = null }, 8000)
+})
+
 onBeforeUnmount(() => {
+  if (noticeTimer) clearTimeout(noticeTimer)
   unmounted = true
   saveNow(false, false)
   runToken++
