@@ -60,7 +60,7 @@ func loadConfig() config {
 		p2pPort:   envInt("P2P_PORT", 42069),
 		idleTTL:   time.Duration(envInt("IDLE_TTL_SEC", 600)) * time.Second,
 		readahead: int64(envInt("READAHEAD_MB", 16)) << 20,
-		infoWait:  time.Duration(envInt("INFO_WAIT_SEC", 60)) * time.Second,
+		infoWait:  time.Duration(envInt("INFO_WAIT_SEC", 25)) * time.Second,
 		ffmpeg:    env("FFMPEG_PATH", "ffmpeg"),
 		ffprobe:   env("FFPROBE_PATH", "ffprobe"),
 

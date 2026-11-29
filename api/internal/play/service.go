@@ -33,8 +33,9 @@ var (
 
 // Valores iniciais, a validar com uso real (plan.md, 11.3: "tempo razoável" ainda a definir).
 const (
-	maxAttempts    = 3                // fontes tentadas por reprodução (plano: até 3)
-	addTimeout     = 80 * time.Second // metadados do magnet (o streamer espera até 60 s por padrão)
+	maxAttempts    = 4                // fontes tentadas por reprodução (em rodadas de raceWidth)
+	raceWidth      = 2                // fontes tentadas ao mesmo tempo
+	addTimeout     = 40 * time.Second // metadados do magnet (o streamer espera INFO_WAIT_SEC, padrão 25 s)
 	verifyTimeout  = 70 * time.Second // primeiros bytes do arquivo num torrent frio
 	probeWait      = 20 * time.Second // espera pelo ffprobe (áudio real do arquivo) antes de liberar
 	jobTimeout     = 8 * time.Minute  // teto de uma reprodução inteira
@@ -538,59 +539,79 @@ func (s *Service) run(ctx context.Context, j *job) {
 		}
 	}
 
+	// nextCand tira da fila a próxima fonte ainda não tentada; busca quando a fila acaba.
+	nextCand := func() (Candidate, bool) {
+		for {
+			if len(queue) == 0 && !searched {
+				doSearch()
+			}
+			for len(queue) > 0 {
+				c := queue[0]
+				queue = queue[1:]
+				if tried[c.InfoHash] {
+					continue
+				}
+				if c.Risk == sources.RiskSuspect && !j.req.ConfirmSuspect {
+					sawSuspect = true
+					tried[c.InfoHash] = true
+					continue
+				}
+				return c, true
+			}
+			if searched {
+				return Candidate{}, false
+			}
+		}
+	}
+
+	// As fontes são tentadas em rodadas de até raceWidth ao mesmo tempo: a primeira que ficar pronta
+	// vence e as outras são descartadas. Fonte morta (sem peers) custa o tempo de espera uma vez,
+	// e não uma por fonte. Escolha explícita do usuário ou fonte salva vão sozinhas na 1ª rodada.
 	attempts := 0
 	for attempts < maxAttempts && ctx.Err() == nil {
-		if len(queue) == 0 && !searched {
-			doSearch()
+		width := raceWidth
+		if attempts == 0 && (chosen != nil || j.req.SourceID != "") {
+			width = 1
 		}
-		var c Candidate
-		found := false
-		for len(queue) > 0 {
-			c, queue = queue[0], queue[1:]
-			if tried[c.InfoHash] {
-				continue
+		var batch []Candidate
+		for len(batch) < width && attempts+len(batch) < maxAttempts {
+			c, ok := nextCand()
+			if !ok {
+				break
 			}
-			if c.Risk == sources.RiskSuspect && !j.req.ConfirmSuspect {
-				sawSuspect = true
-				tried[c.InfoHash] = true
-				continue
-			}
-			found = true
+			tried[c.InfoHash] = true
+			batch = append(batch, c)
+		}
+		if len(batch) == 0 {
 			break
 		}
-		if !found {
-			if !searched {
-				continue // a fila esvaziou sem busca (só havia a escolha salva): busca agora
-			}
-			break
-		}
-		tried[c.InfoHash] = true
-		attempts++
-		if attempts == 1 {
+		if attempts == 0 {
 			j.set("connecting", msgPreparing)
 		} else {
 			j.set("connecting", msgRetry)
 		}
-		isChosen := chosen != nil && chosen.InfoHash == c.InfoHash
-		var chosenFile *int
-		if isChosen {
-			chosenFile = chosen.FileIndex
+		attempts += len(batch)
+		win, suspect := s.race(ctx, batch, func(rctx context.Context, c Candidate) (*readyState, *string, outcome) {
+			var cf *int
+			if chosen != nil && chosen.InfoHash == c.InfoHash {
+				cf = chosen.FileIndex
+			}
+			return s.attempt(rctx, j, d, ref, c, cf)
+		})
+		if suspect {
+			sawSuspect = true
 		}
-		rs, notice, out := s.attempt(ctx, j, d, ref, c, chosenFile)
-		switch out {
-		case outOK:
-			if isChosen {
+		if win != nil {
+			if chosen != nil && chosen.InfoHash == win.cand.InfoHash {
 				var fi *int
 				if ref.Type == "movie" {
-					f := rs.file
+					f := win.rs.file
 					fi = &f
 				}
 				s.Store.MarkChosenVerified(ctx, j.profileID, ref.Type, ref.ID, ref.chosenSeason(), fi)
 			}
-			j.setReady(rs, notice)
+			j.setReady(win.rs, win.notice)
 			return
-		case outSuspect:
-			sawSuspect = true
 		}
 	}
 	if ctx.Err() != nil {

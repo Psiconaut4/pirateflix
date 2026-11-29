@@ -285,7 +285,7 @@ async function poll(token: number): Promise<void> {
       fail(st.message || 'Não conseguimos reproduzir esta versão.')
       return
     }
-    if (Date.now() - startedAt > 150000) {
+    if (Date.now() - startedAt > 240000) {
       fail('Está demorando mais que o normal. Tente de novo ou escolha outra versão.')
       return
     }

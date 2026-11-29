@@ -130,3 +130,24 @@ func TestAudioKind(t *testing.T) {
 		}
 	}
 }
+
+func TestCamReleasesGoLast(t *testing.T) {
+	mk := func(title string, seeds int) sources.Source {
+		return sources.Source{Title: title, Seeds: seeds, InfoHash: title, AudioLangs: []string{"pt-br"}, Quality: sources.Quality1080p}
+	}
+	list := []sources.Source{
+		mk("Filme.2026.CAMRip.1080p", 500),
+		mk("Filme.2026.1080p.WEB-DL", 20),
+		mk("Filme 2026 HDTS x264", 300),
+		mk("Filme.2026.720p.BluRay", 15),
+	}
+	RankSources(list, RankPrefs{Audio: "pt-br", Quality: "auto"})
+	if isCam(list[0]) || isCam(list[1]) || !isCam(list[2]) || !isCam(list[3]) {
+		t.Errorf("as gravações de cinema deveriam ficar no fim: %v", []string{list[0].Title, list[1].Title, list[2].Title, list[3].Title})
+	}
+	for _, ok := range []string{"The.Big.Bang.Theory.S01E01.1080p", "Camelot.2011.1080p", "Scam.1917.720p"} {
+		if isCam(sources.Source{Title: ok}) {
+			t.Errorf("falso positivo: %s", ok)
+		}
+	}
+}

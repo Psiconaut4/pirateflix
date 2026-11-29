@@ -24,6 +24,9 @@ services:
       STREAM_SECRET: ${STREAM_SECRET:?defina STREAM_SECRET no .env ou no Coolify}
       IDLE_TTL_SEC: ${IDLE_TTL_SEC:-600}
       READAHEAD_MB: ${READAHEAD_MB:-16}
+      # Espera máxima pelos metadados de um magnet; torrent sem peers falha em INFO_WAIT_SEC (a api tenta
+      # até 2 fontes ao mesmo tempo).
+      INFO_WAIT_SEC: ${INFO_WAIT_SEC:-25}
       # Limites de memória: pontos de partida, a validar na VPS (o spike no Windows mediu
       # 83 a 101 MB com 1 stream; ver plan.md, seção 8).
       GOMEMLIMIT: ${STREAMER_GOMEMLIMIT:-512MiB}

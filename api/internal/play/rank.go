@@ -4,10 +4,16 @@
 package play
 
 import (
+	"regexp"
 	"sort"
 
 	"p4stream/api/internal/sources"
 )
+
+// reCam: gravações de cinema (câmera, telesync...), de imagem e som ruins; nunca são a melhor escolha.
+var reCam = regexp.MustCompile(`(?i)(^|[^a-z0-9])(cam|camrip|hdcam|hdts|telesync|telecine|hdtc|dvdscr|screener|pre-?dvd)([^a-z0-9]|$)`)
+
+func isCam(s sources.Source) bool { return reCam.MatchString(s.Title) }
 
 // Cortes de disponibilidade por seeds: PROPOSTA do plano (seção 12.2), a validar com uso real.
 const (
@@ -91,7 +97,7 @@ func qualityOrder(q sources.Quality, mode string) int {
 
 // lessSource define a ordem das fontes para um perfil:
 //  1. risco (ok, suspeita, bloqueada);
-//  2. idioma de áudio preferido;
+//  2. gravação de cinema (cam/telesync) por último; idioma de áudio preferido;
 //  3. disponibilidade mínima (fontes com poucos seeds vão para trás: início lento);
 //  4. qualidade conforme a preferência;
 //  5. seeds; 6. tamanho (menor primeiro, exceto em "best": maior primeiro; tamanho desconhecido por último);
@@ -99,6 +105,9 @@ func qualityOrder(q sources.Quality, mode string) int {
 func lessSource(a, b sources.Source, p RankPrefs) bool {
 	if ra, rb := riskOrder(a.Risk), riskOrder(b.Risk); ra != rb {
 		return ra < rb
+	}
+	if ca, cb := isCam(a), isCam(b); ca != cb {
+		return !ca // gravação de cinema vai para trás, mesmo com o áudio preferido
 	}
 	if ta, tb := audioTier(a, p.Audio), audioTier(b, p.Audio); ta != tb {
 		return ta < tb

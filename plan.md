@@ -888,3 +888,15 @@ O admin abriu `http://<IP do PC>:5173` (Vite em modo `dev:stack`, stack real) nu
 | TorrentGalaxy, TorLock, MagnetDL, Torrents.csv, TokyoTosho | indisponíveis no catálogo público | — |
 - **Correção feita:** `docker-compose.yml` (serviço `prowlarr`) ganhou `dns: 1.1.1.1, 8.8.8.8` e IPv6 desligado (o container não tem rota IPv6 e tentava o AAAA primeiro).
 - **Resta:** EZTV (o principal para séries), 1337x e KAT só voltam com **FlareSolverr** (mais um container + configurar proxy no Prowlarr). A VPS pode se comportar diferente da rede local; reteste lá com `tools/prowlarr-setup.ps1` por túnel SSH.
+
+### 12.13 "Só carregando": teste no navegador e tentativa de fontes em paralelo (29/11/2026)
+**Teste real (Chrome, stream.diskprato.tech, The Big Bang Theory T1E1):** não tocou. Busca de versões ~40 s, depois "Preparando…" ~60 s e "Tentando outra versão…"; o player desistiu aos ~160 s. **Logs:** duas fontes (`6693ca89…`, `8546f60b…`) falham com "timeout aguardando metadados do torrent" (sem peers, apesar de seeds > 0 no indexador); cada uma custava 60 s e a api tentava até 3 em sequência, passando do limite do player. O pack `The Big Bang Theory S01-S10` conecta em ~3 s e passa na verificação (provável próxima tentativa; não confirmado). O áudio/compat e a legenda online **não chegaram a ser testados** (nada reproduziu). Uma linha `Hexed.2026.camrip` nos logs era quase certamente um teste do admin, de outro título: **não há evidência de fonte errada escolhida pelo ranking**.
+
+**Mudanças:**
+- `INFO_WAIT_SEC` do streamer: padrão 60 → **25 s** (passado pelo compose); `addTimeout` da api 80 → 40 s.
+- **Corrida de fontes** (`play/race.go`): rodadas de **2 fontes ao mesmo tempo**, até **4** por reprodução; a primeira que ficar pronta vence, as outras são canceladas e removidas do streamer. Escolha explícita do usuário e fonte salva vão **sozinhas** na 1ª rodada (para não trocar a versão pedida). Pior caso cai de ~3 min para ~1 min.
+- Ranking: releases de cinema (cam, camrip, hdcam, hdts, telesync, telecine, hdtc, dvdscr, screener, pre-dvd) vão para trás, depois do risco e antes do idioma.
+- Player: limite do cliente 150 → 240 s.
+- Testes: corrida (vencedora e perdedora removida, ambas falham/suspeita, duas prontas mantêm só uma, pânico isolado) e ranking de cam. O detector de corrida do Go (`-race`) não roda aqui (sem cgo).
+
+**Não verificado:** nada disso em produção (falta redeploy); 25 s pode ser curto para torrents lentos mas vivos (ajustável por `INFO_WAIT_SEC` no Coolify); a latência de ~40 s da **busca** de versões não foi tocada; dois torrents em paralelo usam mais RAM/banda do streamer por alguns segundos.
