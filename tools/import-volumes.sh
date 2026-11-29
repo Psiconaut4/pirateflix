@@ -37,4 +37,6 @@ Importado. Confira ANTES de subir:
     /config/qBittorrent/nova3/engines/prowlarr.json.
  2) QBIT_USER e QBIT_PASS na VPS devem ser os mesmos da WebUI importada (senao a api nao loga).
  3) Os containers rodam com PUID/PGID 1000; o tar preservou o dono dos arquivos.
+ 4) config.xml do Prowlarr: se tiver <AllowedHosts> com valor do PC (ex.: 192.168.0.1), o Prowlarr
+    responde 400 para a api. Troque por * (veja DEPLOY.md, secao 5) com o container parado.
 MSG

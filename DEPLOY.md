@@ -50,6 +50,12 @@ Os dois guardam configuração nos volumes (`qbittorrent-config`, `prowlarr-conf
   depois `http://127.0.0.1:19696` (Prowlarr) e `http://127.0.0.1:18081` (qBittorrent). Para o Prowlarr,
   `tools/prowlarr-setup.ps1 -Url http://127.0.0.1:19696` recadastra e testa os indexadores.
 - O resultado dos indexadores depende da rede/DNS da VPS e pode diferir do PC.
+- **Atenção (aconteceu no primeiro deploy):** o `config.xml` do Prowlarr importado do PC pode trazer
+  `<AllowedHosts>` com um valor local (ex.: `192.168.0.1`). Nesse caso o Prowlarr responde **HTTP 400**
+  para a api (`prowlarr:9696`) e a busca mostra "A busca de versões está fora do ar". Corrija com o
+  container parado: `sed -i 's|<AllowedHosts>[^<]*</AllowedHosts>|<AllowedHosts>*</AllowedHosts>|' config.xml`
+  no volume `prowlarr-config` e inicie de novo. Teste: `wget -qO- http://prowlarr:9696/ping` de dentro do
+  container da api deve devolver `{"status":"OK"}`.
 
 ## 6. Conferências depois de subir
 - Reproduzir um filme e um episódio de série; checar o tempo até começar e o consumo de RAM do `streamer`
